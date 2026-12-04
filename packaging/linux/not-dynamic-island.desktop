@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=NotDynamicIsland
+GenericName=Liquid Glass Dynamic Island Overlay
+Comment=Pure-Rust Dynamic Island overlay with SDF liquid glass, MPRIS2 media, lyrics, shelf, focus timer, AI assistant, and Noctalia palette sync
+Exec=not_dynamic_island
+Icon=not-dynamic-island
+Terminal=false
+Categories=Utility;DesktopUtility;AudioVideo;
+Keywords=dynamic-island;notch;overlay;wayland;x11;hyprland;noctalia;music;lyrics;timer;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

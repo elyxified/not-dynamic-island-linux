@@ -1,0 +1,714 @@
+//! UI State Management for the Dynamic Island
+//! Implements exact designs from follow_this_design (Resting, Closed, Music, Lyrics, Shelf, To-do, Notifications)
+
+use std::time::Instant;
+use crate::physics::Spring;
+use crate::system::calendar::CalendarManager;
+use crate::system::media::MediaTrackInfo;
+use crate::system::network::NetworkSpeed;
+use crate::system::privacy::PrivacyStatus;
+use crate::system::shelf::FileShelf;
+use crate::system::timer::FocusTimer;
+use crate::system::todo::TodoList;
+use crate::system::weather::WeatherInfo;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ExpandedPage {
+    Music = 0,
+    Weather = 1,
+    Shelf = 2,
+    Calendar = 3,
+    ToDo = 4,
+    Tools = 5,
+    Timer = 6,
+    Assistant = 7,
+}
+
+impl ExpandedPage {
+    pub fn to_index(&self) -> usize {
+        *self as usize
+    }
+
+    pub fn from_index(idx: usize) -> Self {
+        match idx {
+            0 => Self::Music,
+            1 => Self::Weather,
+            2 => Self::Shelf,
+            3 => Self::Calendar,
+            4 => Self::ToDo,
+            5 => Self::Tools,
+            6 => Self::Timer,
+            _ => Self::Assistant,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn next(&self) -> Self {
+        match self {
+            Self::Music => Self::Weather,
+            Self::Weather => Self::Shelf,
+            Self::Shelf => Self::Calendar,
+            Self::Calendar => Self::ToDo,
+            Self::ToDo => Self::Tools,
+            Self::Tools => Self::Timer,
+            Self::Timer => Self::Assistant,
+            Self::Assistant => Self::Music,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn prev(&self) -> Self {
+        match self {
+            Self::Music => Self::Assistant,
+            Self::Weather => Self::Music,
+            Self::Shelf => Self::Weather,
+            Self::Calendar => Self::Shelf,
+            Self::ToDo => Self::Calendar,
+            Self::Tools => Self::ToDo,
+            Self::Timer => Self::Tools,
+            Self::Assistant => Self::Timer,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn index(&self) -> usize {
+        *self as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardKind {
+    Text,
+    File,
+    Screenshot,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotificationKind {
+    Charging { percent: u32 },
+    ChargerDisconnected { percent: u32 },
+    Brightness { level: u32 },
+    Headphones { name: String, battery: u32, connected: bool },
+    Volume { level: u32, muted: bool },
+    CapsLock { enabled: bool },
+    Banner { app_name: String, title: String, message: String },
+    ColorPicked { hex: String, rgb: String },
+    PrivacyAlert { is_camera: bool, app_name: String },
+    TimerCompleted { message: String },
+    ClipboardCopied { preview: String, item_count: usize, kind: ClipboardKind },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum IslandMode {
+    Resting,                              // resting.png: robot eyes
+    Closed,                               // closed.png: battery + time + sound wave
+    Expanded(ExpandedPage),               // music.png / shelf.png / to-do.png
+    Lyrics,                               // lyrics.png: side-by-side player & synced lyrics
+    Notification(NotificationKind),       // charging.png / headphones.png / volume / capslock / banner
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActiveCallInfo {
+    pub is_active: bool,
+    pub is_video: bool,
+    pub app_name: String,
+    pub duration_secs: u32,
+    pub duration_accum: f32,
+}
+
+impl ActiveCallInfo {
+    pub fn format_duration(&self) -> String {
+        let mins = self.duration_secs / 60;
+        let secs = self.duration_secs % 60;
+        format!("{:02}:{:02}", mins, secs)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GlassTheme {
+    DarkObsidian, // Moon 🌙: Apple Dark Liquid Glass
+    FrostedLight, // Sun ☀️: Apple Light Frosted Glass
+    Noctalia,     // Live Noctalia / Matugen / KDE / GTK Color Sync
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IslandShape {
+    TopNotch,     // Nempel bezel layar atas (y = 0.0)
+    FloatingPill, // Kapsul melayang dengan celah dari bezel (y = 8.0)
+}
+
+#[derive(Clone, Debug)]
+pub struct SubNotification {
+    pub kind: NotificationKind,
+    pub timeout_at: Instant,
+    pub is_dismissing: bool,
+}
+
+pub struct IslandState {
+    pub mode: IslandMode,
+    pub previous_mode: IslandMode,
+    pub shape: IslandShape,
+    pub timeout_at: Option<Instant>,
+    pub sub_notification: Option<SubNotification>,
+    pub sub_notif_spring: Spring,
+    pub unhover_deadline: Option<Instant>,
+    pub active_page: ExpandedPage,
+    pub media_info: MediaTrackInfo,
+    pub shelf: FileShelf,
+    pub todo: TodoList,
+    pub active_call: ActiveCallInfo,
+    pub is_hovered: bool,
+    pub battery_percent: u32,
+    pub is_charging: bool,
+    pub is_energy_saver: bool,
+    pub brightness_level: u32,
+    pub has_initialized_brightness: bool,
+    pub volume_level: f32,
+    pub is_muted: bool,
+    pub caps_lock: bool,
+    pub anim_time: f32,
+    pub media_progress_accum: f32,
+    pub is_dragging_slider: bool,
+    pub drag_seek_secs: Option<u32>,
+    pub wheel_accum: i32,
+    pub vwheel_accum: i32,
+    pub lyrics_scroll_y: f32,
+    pub lyrics_manual_scroll: f32,
+    pub lyrics_manual_until: Option<Instant>,
+    #[allow(dead_code)]
+    pub pending_shelf_drag: Option<(usize, f32, f32)>,
+    pub privacy: PrivacyStatus,
+    pub focus_timer: FocusTimer,
+    pub calendar: CalendarManager,
+    pub network_speed: NetworkSpeed,
+    pub weather: WeatherInfo,
+    pub assistant: crate::system::assistant::AssistantState,
+    #[allow(dead_code)]
+    pub is_color_picker_active: bool,
+    pub show_romaji: bool,
+    pub glass_theme: GlassTheme,
+    pub noctalia: crate::system::noctalia::NoctaliaPalette,
+    pub theme_spring: Spring,
+    pub dock_pos: Spring,
+    pub is_pinned_open: bool,
+    #[allow(dead_code)]
+    pub recording_start_time: Option<Instant>,
+}
+
+impl IslandState {
+    pub fn new() -> Self {
+        let (bat, chg) = query_battery_status();
+        let noctalia = crate::system::noctalia::NoctaliaPalette::load_or_default();
+        let saved_theme = Self::load_saved_glass_theme();
+        let saved_shape = Self::load_saved_shape();
+        let initial_theme_val = match saved_theme {
+            GlassTheme::DarkObsidian => 1.0,
+            GlassTheme::FrostedLight => 0.0,
+            GlassTheme::Noctalia => if noctalia.is_light { 0.0 } else { 1.0 },
+        };
+        let theme_spring = Spring::new(initial_theme_val, 280.0, 24.0, 1.0);
+        let sub_notif_spring = Spring::new(0.0, 320.0, 24.0, 1.0);
+        let dock_pos = Spring::new(0.0, 260.0, 24.0, 1.0);
+        Self {
+            mode: IslandMode::Resting,
+            previous_mode: IslandMode::Resting,
+            shape: saved_shape,
+            timeout_at: None,
+            sub_notification: None,
+            sub_notif_spring,
+            dock_pos,
+            unhover_deadline: None,
+            active_page: ExpandedPage::Music,
+            media_info: MediaTrackInfo::default(),
+            shelf: FileShelf::new(),
+            todo: TodoList::new(),
+            is_hovered: false,
+            battery_percent: bat,
+            is_charging: chg,
+            is_energy_saver: false,
+            brightness_level: 50,
+            has_initialized_brightness: false,
+            volume_level: 50.0,
+            is_muted: false,
+            caps_lock: false,
+            anim_time: 0.0,
+            media_progress_accum: 0.0,
+            is_dragging_slider: false,
+            drag_seek_secs: None,
+            wheel_accum: 0,
+            vwheel_accum: 0,
+            lyrics_scroll_y: 0.0,
+            lyrics_manual_scroll: 0.0,
+            lyrics_manual_until: None,
+            pending_shelf_drag: None,
+            privacy: PrivacyStatus::default(),
+            focus_timer: FocusTimer::new(),
+            calendar: CalendarManager::new(),
+            network_speed: NetworkSpeed::default(),
+            weather: WeatherInfo::default(),
+            assistant: crate::system::assistant::AssistantState::default(),
+            is_color_picker_active: false,
+            show_romaji: true,
+            glass_theme: saved_theme,
+            noctalia,
+            theme_spring,
+            is_pinned_open: false,
+            recording_start_time: None,
+            active_call: ActiveCallInfo::default(),
+        }
+    }
+
+    fn get_theme_path() -> std::path::PathBuf {
+        crate::system::config_dir().join("glass_theme.txt")
+    }
+
+    fn load_saved_glass_theme() -> GlassTheme {
+        let content = std::fs::read_to_string(Self::get_theme_path()).ok();
+        parse_saved_glass_theme(content.as_deref())
+    }
+
+    #[inline]
+    pub fn is_light_theme(&self) -> bool {
+        match self.glass_theme {
+            GlassTheme::Noctalia => self.noctalia.is_light,
+            _ => self.theme_spring.current < 0.5,
+        }
+    }
+
+    pub fn set_glass_theme(&mut self, theme: GlassTheme) {
+        self.glass_theme = theme;
+        if theme == GlassTheme::Noctalia {
+            let _ = self.noctalia.check_hot_reload();
+        }
+        let target = match theme {
+            GlassTheme::DarkObsidian => 1.0,
+            GlassTheme::FrostedLight => 0.0,
+            GlassTheme::Noctalia => if self.noctalia.is_light { 0.0 } else { 1.0 },
+        };
+        self.theme_spring.set_target(target);
+        let val = match theme {
+            GlassTheme::DarkObsidian => "dark",
+            GlassTheme::FrostedLight => "frosted",
+            GlassTheme::Noctalia => "noctalia",
+        };
+        let _ = std::fs::write(Self::get_theme_path(), val);
+    }
+
+    pub fn toggle_glass_theme(&mut self) {
+        let next = match self.glass_theme {
+            GlassTheme::FrostedLight => GlassTheme::DarkObsidian,
+            GlassTheme::DarkObsidian => GlassTheme::Noctalia,
+            GlassTheme::Noctalia => GlassTheme::FrostedLight,
+        };
+        self.set_glass_theme(next);
+    }
+
+    fn get_shape_path() -> std::path::PathBuf {
+        crate::system::config_dir().join("island_shape.txt")
+    }
+
+    fn load_saved_shape() -> IslandShape {
+        let content = std::fs::read_to_string(Self::get_shape_path()).ok();
+        parse_saved_shape(content.as_deref())
+    }
+
+    pub fn set_shape(&mut self, shape: IslandShape) {
+        self.shape = shape;
+        let val = match shape {
+            IslandShape::TopNotch => "notch",
+            IslandShape::FloatingPill => "pill",
+        };
+        let _ = std::fs::write(Self::get_shape_path(), val);
+    }
+
+    pub fn set_call_active(&mut self, active: bool, is_video: bool, app_name: String) {
+        if active {
+            if !self.active_call.is_active || self.active_call.app_name != app_name {
+                self.active_call.duration_secs = 0;
+                self.active_call.duration_accum = 0.0;
+            }
+            self.active_call.is_active = true;
+            self.active_call.is_video = is_video;
+            self.active_call.app_name = if app_name.is_empty() { "Call".to_string() } else { app_name };
+            if self.mode == IslandMode::Resting || self.mode == IslandMode::Closed {
+                self.mode = IslandMode::Resting;
+            }
+        } else {
+            self.active_call.is_active = false;
+            self.active_call.duration_secs = 0;
+            self.active_call.duration_accum = 0.0;
+        }
+    }
+
+    pub fn get_current_playback_time(&self) -> f32 {
+        (self.media_info.position_secs as f32) + self.media_progress_accum
+    }
+
+    pub fn scroll_lyrics(&mut self, delta: f32) {
+        // Delta > 0: scroll up/backward in lyrics; Delta < 0: scroll down/forward
+        self.lyrics_manual_scroll -= delta * 0.22;
+        self.lyrics_manual_until = Some(Instant::now() + std::time::Duration::from_millis(3500));
+    }
+
+    pub fn reset_lyrics_manual_scroll(&mut self) {
+        self.lyrics_manual_scroll = 0.0;
+        self.lyrics_manual_until = None;
+    }
+
+    /// Mouse entered island bounds: automatically expands to current active page
+    pub fn on_mouse_enter(&mut self) {
+        self.is_hovered = true;
+        self.unhover_deadline = None;
+
+        match self.mode {
+            IslandMode::Resting | IslandMode::Closed => {
+                // Keep active_page in 100% sync with displayed page
+                self.mode = IslandMode::Expanded(self.active_page);
+            }
+            _ => {}
+        }
+    }
+
+    /// Mouse left island bounds: set grace period before collapsing to Resting or Closed (unless pinned open by shortcut)
+    pub fn on_mouse_leave(&mut self) {
+        self.is_hovered = false;
+        if !self.is_pinned_open {
+            // Grace period of 1.0 second before collapsing
+            self.unhover_deadline = Some(Instant::now() + std::time::Duration::from_millis(1000));
+        }
+    }
+
+    pub fn cycle_page(&mut self, forward: bool) {
+        self.navigate_page_clamped(forward);
+    }
+
+    /// User requirement: Clamped navigation so gesture/scrollwheel stops at the ends ("mentok")
+    pub fn navigate_page_clamped(&mut self, forward: bool) {
+        self.todo.cancel_input();
+        self.calendar.cancel_input();
+        let target = match self.active_page {
+            ExpandedPage::Music => {
+                if forward {
+                    ExpandedPage::Weather
+                } else {
+                    ExpandedPage::Music
+                }
+            }
+            ExpandedPage::Weather => {
+                if forward {
+                    ExpandedPage::Shelf
+                } else {
+                    ExpandedPage::Music
+                }
+            }
+            ExpandedPage::Shelf => {
+                if forward {
+                    ExpandedPage::Calendar
+                } else {
+                    ExpandedPage::Weather
+                }
+            }
+            ExpandedPage::Calendar => {
+                if forward {
+                    ExpandedPage::ToDo
+                } else {
+                    ExpandedPage::Shelf
+                }
+            }
+            ExpandedPage::ToDo => {
+                if forward {
+                    ExpandedPage::Tools
+                } else {
+                    ExpandedPage::Calendar
+                }
+            }
+            ExpandedPage::Tools => {
+                if forward {
+                    ExpandedPage::Timer
+                } else {
+                    ExpandedPage::ToDo
+                }
+            }
+            ExpandedPage::Timer => {
+                if forward {
+                    ExpandedPage::Assistant
+                } else {
+                    ExpandedPage::Tools
+                }
+            }
+            ExpandedPage::Assistant => {
+                if forward {
+                    ExpandedPage::Assistant // mentok kanan
+                } else {
+                    ExpandedPage::Timer
+                }
+            }
+        };
+        if target != self.active_page {
+            self.select_page(target);
+        }
+    }
+
+    pub fn select_page(&mut self, page: ExpandedPage) {
+        self.todo.cancel_input();
+        self.calendar.cancel_input();
+        self.active_page = page;
+        self.mode = IslandMode::Expanded(page);
+        self.dock_pos.set_target(page.to_index() as f32);
+    }
+
+    pub fn toggle_lyrics(&mut self) {
+        match self.mode {
+            IslandMode::Lyrics => {
+                self.mode = IslandMode::Expanded(ExpandedPage::Music);
+                self.dock_pos.set_target(ExpandedPage::Music.to_index() as f32);
+            }
+            _ => {
+                self.active_page = ExpandedPage::Music;
+                self.mode = IslandMode::Lyrics;
+                self.dock_pos.set_target(ExpandedPage::Music.to_index() as f32);
+            }
+        }
+    }
+
+    pub fn set_power_status(&mut self, is_charging: bool, is_energy_saver: bool, percent: u32) {
+        let prev_charging = self.is_charging;
+        self.is_charging = is_charging;
+        self.is_energy_saver = is_energy_saver;
+        self.battery_percent = percent;
+
+        if is_charging && !prev_charging {
+            self.show_notification(NotificationKind::Charging { percent }, 3000);
+        } else if !is_charging && prev_charging {
+            self.show_notification(NotificationKind::ChargerDisconnected { percent }, 3000);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn set_charging(&mut self, is_charging: bool, percent: u32) {
+        self.set_power_status(is_charging, self.is_energy_saver, percent);
+    }
+
+    pub fn set_brightness(&mut self, level: u32) {
+        self.brightness_level = level;
+        self.show_notification(NotificationKind::Brightness { level }, 2400);
+    }
+
+    pub fn show_banner(&mut self, app_name: String, title: String, message: String) {
+        self.show_notification(NotificationKind::Banner { app_name, title, message }, 4000);
+    }
+
+    pub fn set_headphones(&mut self, name: String, battery: u32, connected: bool) {
+        self.show_notification(NotificationKind::Headphones { name, battery, connected }, 3400);
+    }
+
+    pub fn set_volume(&mut self, level: u32, muted: bool) {
+        self.volume_level = level as f32;
+        self.is_muted = muted;
+        self.show_notification(NotificationKind::Volume { level, muted }, 2400);
+    }
+
+    pub fn set_caps_lock(&mut self, enabled: bool) {
+        self.caps_lock = enabled;
+        self.show_notification(NotificationKind::CapsLock { enabled }, 2000);
+    }
+
+    #[allow(dead_code)]
+    pub fn show_privacy_alert(&mut self, is_camera: bool, app_name: String) {
+        self.show_notification(NotificationKind::PrivacyAlert { is_camera, app_name }, 3200);
+    }
+
+    #[allow(dead_code)]
+    pub fn show_timer_completed(&mut self, message: String) {
+        self.show_notification(NotificationKind::TimerCompleted { message }, 5000);
+    }
+
+    #[allow(dead_code)]
+    pub fn show_color_picked(&mut self, hex: String, rgb: String) {
+        self.show_notification(NotificationKind::ColorPicked { hex, rgb }, 3500);
+    }
+
+    pub fn show_clipboard_pulse(&mut self, preview: String, item_count: usize, kind: ClipboardKind) {
+        self.show_notification(
+            NotificationKind::ClipboardCopied {
+                preview,
+                item_count,
+                kind,
+            },
+            1600,
+        );
+    }
+
+    pub fn show_notification(&mut self, notif: NotificationKind, duration_ms: u64) {
+        let is_user_interacting = self.is_hovered
+            || matches!(self.mode, IslandMode::Expanded(_) | IslandMode::Lyrics);
+
+        if is_user_interacting {
+            // When user is interacting with the expanded island, float notification underneath as an animated pill!
+            self.sub_notification = Some(SubNotification {
+                kind: notif,
+                timeout_at: Instant::now() + std::time::Duration::from_millis(duration_ms),
+                is_dismissing: false,
+            });
+            self.sub_notif_spring.snap_to(0.0);
+            self.sub_notif_spring.set_target(1.0);
+        } else {
+            if !matches!(self.mode, IslandMode::Notification(_)) {
+                self.previous_mode = self.mode.clone();
+            }
+            self.mode = IslandMode::Notification(notif);
+            self.timeout_at = Some(Instant::now() + std::time::Duration::from_millis(duration_ms));
+        }
+    }
+
+    pub fn dismiss_sub_notification(&mut self) {
+        if let Some(sub) = &mut self.sub_notification {
+            sub.is_dismissing = true;
+            self.sub_notif_spring.set_target(0.0);
+        }
+    }
+
+    pub fn restore_previous_mode(&mut self) {
+        self.timeout_at = None;
+        if self.is_hovered {
+            self.mode = IslandMode::Expanded(self.active_page);
+        } else if self.media_info.is_playing {
+            self.mode = IslandMode::Closed;
+        } else {
+            self.mode = IslandMode::Resting;
+        }
+    }
+
+    pub fn update_media(&mut self, info: MediaTrackInfo) {
+        let was_playing = self.media_info.is_playing;
+        let is_now_playing = info.is_playing;
+        let had_media = self.media_info.has_media;
+        let has_media_now = info.has_media;
+        self.media_info = info;
+
+        // If media just started playing and island is in Resting, switch to Closed (or brief notification)
+        if (!was_playing || !had_media) && is_now_playing {
+            if self.mode == IslandMode::Resting {
+                self.mode = IslandMode::Closed;
+            }
+        } else if !has_media_now && self.mode == IslandMode::Closed {
+            self.mode = IslandMode::Resting;
+        }
+    }
+
+    pub fn check_timeouts(&mut self) -> bool {
+        let now = Instant::now();
+        let mut woke = false;
+
+        // Always allow transient Assistant action confirmations to auto-reset even when pinned open or typing
+        if self.assistant.check_status_reset(now) {
+            woke = true;
+        }
+
+        // While user is actively typing, dragging slider, or island is pinned open by hotkey, pause unhover collapse
+        if self.todo.is_input_active || self.assistant.is_input_active || self.is_dragging_slider || self.is_pinned_open {
+            return woke;
+        }
+
+        // 0. Check under-island sub-notification timeout
+        if let Some(sub) = &mut self.sub_notification {
+            if now >= sub.timeout_at && !sub.is_dismissing {
+                sub.is_dismissing = true;
+                self.sub_notif_spring.set_target(0.0);
+                woke = true;
+            }
+        }
+        if let Some(sub) = &self.sub_notification {
+            if sub.is_dismissing && self.sub_notif_spring.current <= 0.02 && self.sub_notif_spring.velocity.abs() < 0.05 {
+                self.sub_notification = None;
+                woke = true;
+            }
+        }
+
+        // 1. Check transient notification timeout
+        if let Some(deadline) = self.timeout_at {
+            if now >= deadline {
+                self.timeout_at = None;
+                // Return to appropriate background state
+                if self.is_hovered {
+                    self.mode = IslandMode::Expanded(self.active_page);
+                } else if self.media_info.is_playing {
+                    self.mode = IslandMode::Closed;
+                } else {
+                    self.mode = IslandMode::Resting;
+                }
+                return true;
+            }
+        }
+
+        // 2. Check unhover collapse deadline (never auto-collapse in Video mode so user can watch without interruption!)
+        if let Some(deadline) = self.unhover_deadline {
+            if !self.is_hovered && now >= deadline {
+                self.unhover_deadline = None;
+                if matches!(self.mode, IslandMode::Expanded(_) | IslandMode::Lyrics) {
+                    if self.media_info.is_playing {
+                        self.mode = IslandMode::Closed;
+                    } else {
+                        self.mode = IslandMode::Resting;
+                    }
+                    return true;
+                }
+            }
+        }
+
+        woke
+    }
+}
+
+fn query_battery_status() -> (u32, bool) {
+    crate::system::power::query_sysfs_battery()
+}
+
+pub(crate) fn parse_saved_glass_theme(content: Option<&str>) -> GlassTheme {
+    if let Some(raw) = content {
+        let t = raw.trim();
+        if t.eq_ignore_ascii_case("dark") || t.eq_ignore_ascii_case("obsidian") {
+            return GlassTheme::DarkObsidian;
+        }
+        if t.eq_ignore_ascii_case("noctalia") {
+            return GlassTheme::Noctalia;
+        }
+    }
+    GlassTheme::FrostedLight
+}
+
+pub(crate) fn parse_saved_shape(content: Option<&str>) -> IslandShape {
+    if let Some(raw) = content {
+        let t = raw.trim();
+        if t.eq_ignore_ascii_case("notch")
+            || t.eq_ignore_ascii_case("top")
+            || t.eq_ignore_ascii_case("topnotch")
+        {
+            return IslandShape::TopNotch;
+        }
+    }
+    IslandShape::FloatingPill
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_shape_and_theme_for_fresh_install() {
+        assert_eq!(parse_saved_shape(None), IslandShape::FloatingPill);
+        assert_eq!(parse_saved_shape(Some("")), IslandShape::FloatingPill);
+        assert_eq!(parse_saved_shape(Some("pill")), IslandShape::FloatingPill);
+        assert_eq!(parse_saved_shape(Some("floating")), IslandShape::FloatingPill);
+        assert_eq!(parse_saved_shape(Some("notch")), IslandShape::TopNotch);
+        assert_eq!(parse_saved_shape(Some("TOP")), IslandShape::TopNotch);
+
+        assert_eq!(parse_saved_glass_theme(None), GlassTheme::FrostedLight);
+        assert_eq!(parse_saved_glass_theme(Some("")), GlassTheme::FrostedLight);
+        assert_eq!(parse_saved_glass_theme(Some("frosted")), GlassTheme::FrostedLight);
+        assert_eq!(parse_saved_glass_theme(Some("light")), GlassTheme::FrostedLight);
+        assert_eq!(parse_saved_glass_theme(Some("dark")), GlassTheme::DarkObsidian);
+        assert_eq!(parse_saved_glass_theme(Some("Obsidian")), GlassTheme::DarkObsidian);
+        assert_eq!(parse_saved_glass_theme(Some("noctalia")), GlassTheme::Noctalia);
+    }
+}

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.notdynamicisland.NotDynamicIsland</id>
+  <name>NotDynamicIsland</name>
+  <summary>Pure-Rust Dynamic Island overlay for Linux Wayland and X11 desktops</summary>
+  <metadata_license>FSFAP</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      NotDynamicIsland brings an ultra-low-overhead CPU SDF liquid-glass Dynamic Island overlay to Linux desktops across Wayland (Hyprland, Sway, Niri, River, Wayfire, LabWC, KDE, GNOME) and X11 (i3, bspwm, dwm, XFCE, MATE, Cinnamon).
+    </p>
+    <p>
+      Features interactive MPRIS2 media controls and synced lyrics with Romaji, Weather, Drag-and-Drop File Shelf, Calendar, To-Do, Focus Timer, AI Assistant, Live Noctalia color palette sync, and hardware/notification HUD pulses.
+    </p>
+  </description>
+  <launchable type="desktop-id">not-dynamic-island.desktop</launchable>
+</component>
